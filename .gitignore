@@ -1,0 +1,13 @@
+.DS_Store
+*.zip
+*.dmg
+*.app/
+build/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore/
+android/keystore.properties
+ПЛАН.md
+ПЛАН-СЕССИЯ-2.md

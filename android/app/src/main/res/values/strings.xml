@@ -1,0 +1,4 @@
+<resources>
+  <string name="app_name">Synergy Assist</string>
+  <string name="service_desc">Читает вопрос теста на экране и показывает подсказку. Ответ нажимаете вы.</string>
+</resources>

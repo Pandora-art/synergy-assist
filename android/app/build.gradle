@@ -1,0 +1,22 @@
+plugins { id 'com.android.application' }
+android {
+  namespace 'ru.synergy.assist'
+  compileSdk 35
+  buildToolsVersion '35.0.0'
+  defaultConfig { applicationId 'ru.synergy.assist'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+  signingConfigs {
+    release {
+      def ks = file('../keystore.properties')
+      if (ks.exists()) {
+        def p = new Properties()
+        ks.withInputStream { p.load(it) }
+        storeFile file(p['storeFile'] ?: '')
+        storePassword p['storePassword'] ?: ''
+        keyAlias p['keyAlias'] ?: ''
+        keyPassword p['keyPassword'] ?: ''
+      }
+    }
+  }
+  buildTypes { release { minifyEnabled false; if (file('../keystore.properties').exists()) signingConfig signingConfigs.release } }
+  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
