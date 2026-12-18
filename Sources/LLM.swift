@@ -259,7 +259,7 @@ extension LLM {
         let reason: String
     }
 
-    static func askMatching(question: String, left: [String], right: [String], tries: Int = 2) -> MatchingResult? {
+    static func askMatching(question: String, left: [String], right: [String], tries: Int = 3) -> MatchingResult? {
         lastError = ""
         guard !left.isEmpty, !right.isEmpty, let token = token() else { return nil }
         let sys = """
@@ -322,5 +322,65 @@ extension LLM {
         guard !pairs.isEmpty else { lastError = "ни одна пара не сопоставилась"; return nil }
         let conf = (obj["confidence"] as? NSNumber)?.doubleValue ?? 0.6
         return MatchingResult(pairs: pairs, confidence: min(max(conf, 0), 1), reason: (obj["reason"] as? String) ?? "")
+    }
+}
+
+// MARK: - последовательность
+
+extension LLM {
+    static func askOrder(question: String, items: [String], tries: Int = 3) -> [String]? {
+        lastError = ""
+        guard !items.isEmpty, let token = token() else { return nil }
+        let sys = """
+        Ты — эксперт по социальной работе и дефектологии. Отвечай сразу, без рассуждений. \
+        В тесте вопрос «Последовательность»: элементы нужно расположить в правильном порядке. \
+        Верни порядок буквами из списка. Отвечай ТОЛЬКО JSON: \
+        {"order": ["A","C","B","D"], "confidence": <0..1>, "reason": "<1-2 предложения по-русски>"}
+        """
+        let list = items.enumerated().map { "\(Character(UnicodeScalar(65 + $0.offset)!))). \($0.element)" }.joined(separator: "\n")
+        let body: [String: Any] = [
+            "model": "deepseek-flash", "max_tokens": 16000, "thinking": ["type": "disabled"], "system": sys,
+            "messages": [["role": "user", "content": "Вопрос: \(question)\nЭлементы:\n\(list)\n\nВерни JSON."]]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        var req = URLRequest(url: URL(string: base + "/api/llm/anthropic/v1/messages")!)
+        req.httpMethod = "POST"
+        req.setValue(token, forHTTPHeaderField: "x-api-key")
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = data
+        req.timeoutInterval = 120
+        let sem = DispatchSemaphore(value: 0)
+        var status = 0
+        var payload = Data()
+        URLSession(configuration: .ephemeral).dataTask(with: req) { d, resp, _ in
+            defer { sem.signal() }
+            if let http = resp as? HTTPURLResponse { status = http.statusCode }
+            if let d = d { payload = d }
+        }.resume()
+        _ = sem.wait(timeout: .now() + 130)
+        guard status == 200,
+              let json = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+              let content = json["content"] as? [[String: Any]] else { lastError = "HTTP \(status)"; return nil }
+        var text = replyText(content)
+        let ns = text as NSString
+        let open = ns.range(of: "{"), close = ns.range(of: "}", options: .backwards)
+        if open.location != NSNotFound, close.location != NSNotFound, open.location < close.location {
+            text = ns.substring(with: NSRange(location: open.location, length: close.location + close.length - open.location))
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
+              let raw = obj["order"] as? [String] else {
+            lastError = "порядок не разобрался: \(text.prefix(120))"
+            if tries > 1 { return askOrder(question: question, items: items, tries: tries - 1) }
+            return nil
+        }
+        var ordered: [String] = []
+        for letter in raw {
+            let l = String(letter.trimmingCharacters(in: CharacterSet(charactersIn: ". )")).prefix(1)).uppercased()
+            if let idx = items.indices.first(where: { "\(Character(UnicodeScalar(65 + $0)!))" == l }), !ordered.contains(items[idx]) {
+                ordered.append(items[idx])
+            }
+        }
+        if ordered.isEmpty { lastError = "ни один элемент не распознан"; return nil }
+        return ordered
     }
 }

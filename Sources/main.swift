@@ -55,6 +55,9 @@ case "answer":
             print("\n→ \(t)   [\(r.source), \(Int(r.confidence * 100))%]")
             if !r.reason.isEmpty { print("  \(r.reason)") }
         } else { print("\nответ не найден") }
+    } else if q.sort.contains("Последовательность"), let o = Engine.resolveOrder(q) {
+        print("\nпорядок: [\(o.source), \(Int(o.confidence * 100))%]")
+        for (i, p) in o.pairs.enumerated() { print("  \(i + 1). \(p.left)") }
     } else if q.isMatching, let m = Engine.resolveMatching(q) {
         print("\nпары: [\(m.source), \(Int(m.confidence * 100))%]")
         for p in m.pairs { print("  \(p.left)  →  \(p.right)") }

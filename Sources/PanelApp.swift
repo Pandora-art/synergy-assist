@@ -41,6 +41,9 @@ final class Model: ObservableObject {
     static let autoMinConfidence = 0.6
     /// Сколько раз пробовали ответить на текущий вопрос (не больше двух: защита от зацикливания).
     private var autoTries: [String: Int] = [:]
+    /// только что отвеченный вопрос: не переспрашивать, если страница не сменилась
+    private var answeredText = ""
+    private var answeredAt = Date.distantPast
 
     private var timer: Timer?
     private var lastSignature = ""
@@ -84,6 +87,7 @@ final class Model: ObservableObject {
             }
             return
         }
+        if q.text == answeredText, Date().timeIntervalSince(answeredAt) < 20 { return }
         if q.signature == lastSignature { return }
         lastSignature = q.signature
         question = q
@@ -95,6 +99,24 @@ final class Model: ObservableObject {
             status = local.source
             Diag.write("LOCAL hit src=\(local.source) conf=\(Int(local.confidence * 100)) idx=\(local.indices) text=\(local.text ?? "-")")
             autoAnswer(q, local)
+        } else if q.sort.contains("Последовательность") && !q.leftItems.isEmpty {
+            status = "спрашиваю ИИ про порядок…"
+            busy = true
+            DispatchQueue.global(qos: .userInitiated).async {
+                let ai = Engine.resolveOrder(q)
+                DispatchQueue.main.async {
+                    self.busy = false
+                    if let ai = ai, self.question?.signature == q.signature {
+                        self.resolution = ai
+                        self.status = "порядок · \(Int(ai.confidence * 100))%"
+                        Diag.write("ORDER ok conf=\(Int(ai.confidence * 100)) \(ai.pairs.map { $0.left })")
+                        self.autoAnswer(q, ai)
+                    } else {
+                        self.status = "ИИ не ответил"
+                        Diag.write("ORDER FAIL err=\(LLM.lastError)")
+                    }
+                }
+            }
         } else if q.isMatching && !q.leftItems.isEmpty {
             status = "спрашиваю ИИ про пары…"
             busy = true
@@ -106,6 +128,7 @@ final class Model: ObservableObject {
                         self.resolution = ai
                         self.status = "пары · \(Int(ai.confidence * 100))%"
                         Diag.write("MATCH ok conf=\(Int(ai.confidence * 100)) pairs=\(ai.pairs.map { "\($0.left.prefix(1))-\($0.right.prefix(1))" })")
+                        self.autoAnswer(q, ai)
                     } else {
                         self.status = "ИИ не ответил"
                         Diag.write("MATCH FAIL err=\(LLM.lastError)")
@@ -195,6 +218,24 @@ final class Model: ObservableObject {
         return now == wanted
     }
 
+    /// Разложить пары перетаскиванием: левый элемент на правый.
+    /// Возвращает true, если удалось перетащить хотя бы одну пару.
+    private func fillPairs(_ q: QuestionBlock, _ r: Resolution) -> Bool {
+        guard let web = q.webArea else { return false }
+        var moved = 0
+        for p in r.pairs {
+            guard let a = Reader.element(matching: p.left, in: web),
+                  let b = Reader.element(matching: p.right, in: web) else {
+                Diag.write("PAIR not found \(p.left.prefix(20)) -> \(p.right.prefix(20))")
+                continue
+            }
+            if Reader.drag(a, to: b) { moved += 1 }
+            usleep(300_000)
+        }
+        Diag.write("PAIRS moved \(moved) of \(r.pairs.count)")
+        return moved > 0
+    }
+
     /// Вписать текст-ответ и проверить, что он встал.
     private func fillText(_ q: QuestionBlock, _ text: String) -> Bool {
         Browsers.activate(q.browserPid)
@@ -207,6 +248,13 @@ final class Model: ObservableObject {
 
     /// «Выбрать в тесте»: для множественного выбора — отметить все подсказанные и снять лишние.
     func chooseSuggested() {
+        if let r = resolution, !r.pairs.isEmpty, let q = freshQuestion() {
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = self.fillPairs(q, r)
+                DispatchQueue.main.async { self.lastSignature = ""; self.poll() }
+            }
+            return
+        }
         if let t = resolution?.text, let q = freshQuestion() {
             DispatchQueue.global(qos: .userInitiated).async {
                 let ok = self.fillText(q, t)
@@ -235,13 +283,12 @@ final class Model: ObservableObject {
         }
         autoTries[q.signature] = tries + 1
         if autoTries.count > 60 { autoTries.removeAll() }
-        if !r.pairs.isEmpty {
-            // «Сопоставление» пока только подсказка: пары нужно перетащить мышью.
-            status = "авто: сопоставление — перетащи пары из подсказки"
-            Diag.write("AUTO SKIP matching \(Diag.short(q))")
+        guard !r.indices.isEmpty || r.text != nil || !r.pairs.isEmpty else { return }
+        if !r.pairs.isEmpty, r.pairs.allSatisfy({ $0.right.isEmpty }) {
+            status = "авто: последовательность — расставь по подсказке"
+            Diag.write("AUTO SKIP sequence \(Diag.short(q))")
             return
         }
-        guard !r.indices.isEmpty || r.text != nil else { return }
         // Правило: отвечаем на любой тип и при любой уверенности; низкая уверенность — только подсветка.
         let unsure = r.confidence < Model.autoMinConfidence
         if unsure { Diag.write("AUTO LOW CONF \(Int(r.confidence * 100))% \(Diag.short(q))") }
@@ -258,7 +305,9 @@ final class Model: ObservableObject {
                 return
             }
             let filled: Bool
-            if let t = r.text { filled = self.fillText(cur, t) } else { filled = self.fill(cur, wanted: wanted) }
+            if !r.pairs.isEmpty { filled = self.fillPairs(cur, r) }
+            else if let t = r.text { filled = self.fillText(cur, t) }
+            else { filled = self.fill(cur, wanted: wanted) }
             guard filled else {
                 Diag.write("AUTO FAIL fill \(Diag.short(q))")
                 DispatchQueue.main.async {
@@ -281,6 +330,10 @@ final class Model: ObservableObject {
             }
             Engine.record(q, chosen: r.text ?? wanted.sorted().map { q.options[$0].text }.joined(separator: "\n"))
             Diag.write("AUTO ANSWERED \(Diag.short(q))")
+            DispatchQueue.main.async {
+                self.answeredText = q.text
+                self.answeredAt = Date()
+            }
             DispatchQueue.main.async {
                 self.status = unsure ? "авто: ответил (мало уверен — проверь!)" : "авто: ответил, жду следующий вопрос"
                 self.refreshStats()
@@ -350,7 +403,7 @@ struct PanelView: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(
                             (model.resolution?.confidence ?? 1) < Model.autoMinConfidence ? Color.orange.opacity(0.75) : Color.green.opacity(0.7)))
                 }
-                if q.isMatching, let r = model.resolution, !r.pairs.isEmpty {
+                if let r = model.resolution, !r.pairs.isEmpty {
                     pairs(r)
                 }
                 if let r = model.resolution {
@@ -478,11 +531,16 @@ struct PanelView: View {
 
     private func pairs(_ r: Resolution) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(r.pairs.enumerated()), id: \.offset) { _, p in
+            ForEach(Array(r.pairs.enumerated()), id: \.offset) { i, p in
                 HStack(alignment: .top, spacing: 6) {
-                    Text(p.left).font(.system(size: 11, weight: .semibold))
-                    Image(systemName: "arrow.right").font(.system(size: 9)).foregroundStyle(.secondary)
-                    Text(p.right).font(.system(size: 11))
+                    if p.right.isEmpty {
+                        Text("\(i + 1).").font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        Text(p.left).font(.system(size: 11))
+                    } else {
+                        Text(p.left).font(.system(size: 11, weight: .semibold))
+                        Image(systemName: "arrow.right").font(.system(size: 9)).foregroundStyle(.secondary)
+                        Text(p.right).font(.system(size: 11))
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }

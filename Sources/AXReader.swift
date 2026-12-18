@@ -21,6 +21,13 @@ enum AX {
 
     static func role(_ el: AXUIElement) -> String { string(el, kAXRoleAttribute) }
 
+    /// Текст элемента: у части веб-узлов он лежит не в AXTitle, а в AXValue.
+    static func text(_ el: AXUIElement) -> String {
+        let t = string(el, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return t }
+        return string(el, "AXValue").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func frame(_ el: AXUIElement) -> CGRect {
         var pv: AnyObject?
         var sv: AnyObject?
@@ -273,7 +280,7 @@ enum Reader {
     static let questionCounter = try! NSRegularExpression(pattern: "^Вопрос\\s+(\\d+)$")
     static let totalRegex = try! NSRegularExpression(pattern: "из\\s+(\\d+)")
     static let anyQuestion = try! NSRegularExpression(pattern: "Вопрос\\s+(\\d+)")
-    static let typeWords = ["Одиночный выбор", "Множественный выбор", "Ввод ответа", "Текстовый ответ", "Соответствие", "Последовательность"]
+    static let typeWords = ["Одиночный выбор", "Множественный выбор", "Ввод ответа", "Текстовый ответ", "Сопоставление", "Соответствие", "Последовательность", "Упорядочивание"]
 
     /// На сайте встречаются латинские буквы внутри русских слов («Текcтовый»).
     static func fixLookalikes(_ s: String) -> String {
@@ -443,6 +450,22 @@ enum Reader {
             }
         }
 
+        // «Последовательность»: элементы одного списка, порядок задаётся перетаскиванием
+        if sort.contains("Последовательность") || sort.contains("Упорядочивание") {
+            if left.isEmpty {
+                var seq: [(String, CGFloat)] = []
+                let qBottom = (texts.first { $0.0 == body }?.1.maxY) ?? 0
+                for (t, f) in texts {
+                    guard f.minY > qBottom, t.count > 2, t.count < 120 else { continue }
+                    if t.hasPrefix("Внимание") || t.hasPrefix("Тип ответа") { continue }
+                    if t.hasPrefix("Вопрос ") || t == sort { continue }
+                    if ["Ответить", "Пропустить", "Сдать тест", "Предыдущий", "Далее"].contains(t) { continue }
+                    seq.append((t, f.minY))
+                }
+                left = seq.sorted { $0.1 < $1.1 }.map { $0.0 }
+            }
+        }
+
         guard !body.isEmpty else { return nil }
         // Skip pages that are not a test question
         if answerBtn == nil && options.isEmpty && inputField == nil { return nil }
@@ -456,11 +479,54 @@ enum Reader {
                              skipButton: skipBtn, finishButton: finishBtn, inputField: inputField,
                              webArea: web,
                              browserName: browser.name, browserPid: browser.pid, signature: sig)
-        if sort.contains("Сопоставление") || (!left.isEmpty && !right.isEmpty) {
+        if sort.contains("Сопоставление") || !left.isEmpty {
             block.leftItems = left
             block.rightItems = right
         }
         return block
+    }
+
+    /// Элемент по тексту (сравнение нормализованное: «A. Пренатальные» находит «Пренатальные»).
+    static func element(matching text: String, in web: AXUIElement?) -> AXUIElement? {
+        guard let web = web else { return nil }
+        let want = Store.normalize(text)
+        guard !want.isEmpty else { return nil }
+        var best: AXUIElement?
+        for el in AX.descendants(web) {
+            let role = AX.role(el)
+            guard role == "AXStaticText" || role == "AXHeading" else { continue }
+            let t = AX.text(el)
+            guard !t.isEmpty else { continue }
+            let have = Store.normalize(t)
+            if have == want { return el }
+            if best == nil, !have.isEmpty, (want.contains(have) || have.contains(want)) { best = el }
+        }
+        return best
+    }
+
+    /// Перетаскивание одного элемента на другой (для «Сопоставления» и «Последовательности»).
+    static func drag(_ from: AXUIElement, to target: AXUIElement) -> Bool {
+        let a = AX.frame(from), b = AX.frame(target)
+        guard a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return false }
+        let start = CGPoint(x: a.midX, y: a.midY)
+        let end = CGPoint(x: b.midX, y: b.midY)
+        let src = CGEventSource(stateID: .hidSystemState)
+        CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: start, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(150_000)
+        CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(120_000)
+        for i in 1...14 {
+            let t = Double(i) / 14.0
+            let p = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+            CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(45_000)
+        }
+        usleep(150_000)
+        CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: end, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(120_000)
+        CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(250_000)
+        return true
     }
 
     /// Клик по строке с текстом варианта: в веб-страницах часто срабатывает именно подпись,
@@ -471,7 +537,7 @@ enum Reader {
         for el in AX.descendants(web) {
             let role = AX.role(el)
             guard role == "AXStaticText" || role == "AXHeading" || role == "AXButton" else { continue }
-            let t = AX.string(el, kAXTitleAttribute)
+            let t = AX.text(el)
             guard !t.isEmpty, Store.normalize(t) == want else { continue }
             if AX.press(el) { usleep(300_000); return true }
             let f = AX.frame(el)

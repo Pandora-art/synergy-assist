@@ -81,6 +81,12 @@ enum Engine {
         return Resolution(indices: [], source: "ИИ", confidence: r.confidence, reason: r.reason, pairs: r.pairs)
     }
 
+    static func resolveOrder(_ q: QuestionBlock) -> Resolution? {
+        guard let list = LLM.askOrder(question: q.text, items: q.leftItems) else { return nil }
+        let pairs = list.map { (left: $0, right: "") }
+        return Resolution(indices: [], source: "ИИ", confidence: 0.8, reason: "Порядок от ИИ", pairs: pairs)
+    }
+
     static func resolveWithAI(_ q: QuestionBlock) -> Resolution? {
         if q.isMatching && !q.leftItems.isEmpty { return resolveMatching(q) }
         if q.isText { return resolveText(q) }
