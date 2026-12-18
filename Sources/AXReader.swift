@@ -61,6 +61,14 @@ enum AX {
 
     static func isTrusted() -> Bool { AXIsProcessTrusted() }
 
+    /// Состояние переключателя. В части браузеров (Яндекс) оно вообще не отдаётся — тогда nil.
+    static func checked(_ el: AXUIElement) -> Bool? {
+        var v: AnyObject?
+        guard AXUIElementCopyAttributeValue(el, "AXValue" as CFString, &v) == .success else { return nil }
+        if let n = v as? NSNumber { return n.intValue != 0 }
+        return nil
+    }
+
     /// Обычный клик мышью по центру элемента (страховка, если AX-нажатие не сработало).
     @discardableResult
     static func click(_ el: AXUIElement) -> Bool {
@@ -551,7 +559,8 @@ enum Reader {
     /// и нажатие делается по свежему элементу.
     @discardableResult
     static func select(_ option: OptionItem, want: Bool = true, pid: pid_t? = nil, web: AXUIElement? = nil) -> Bool {
-        if option.isChecked == want { return true }
+        let readable = AX.checked(option.element) != nil
+        if readable, option.isChecked == want { return true }
         func reread() -> OptionItem? {
             let q = pid.flatMap { Reader.read(pid: $0) } ?? Browsers.frontmost().flatMap { Reader.read(from: $0) }
             return q?.options.first { Store.normalize($0.text) == Store.normalize(option.text) }
@@ -562,12 +571,18 @@ enum Reader {
         if target.isChecked == want { return true }
         if AX.press(target.element) {
             usleep(400_000)
-            if let now = reread(), now.isChecked == want { return true }
+            if let now = reread() {
+                if now.isChecked == want { return true }
+                if AX.checked(now.element) == nil { return true }   // состояние не отдаётся — нажатие принято
+            }
         }
         // второй способ: нажать по строке с текстом варианта
         if clickByLabel(option.text, web: web) {
             usleep(400_000)
-            if let now = reread(), now.isChecked == want { return true }
+            if let now = reread() {
+                if now.isChecked == want { return true }
+                if AX.checked(now.element) == nil { return true }
+            }
         }
         if let fresh = reread() { target = fresh }
         let f = AX.frame(target.element)
@@ -580,6 +595,10 @@ enum Reader {
         usleep(60_000)
         CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
         usleep(400_000)
-        return reread()?.isChecked == want
+        if let now = reread() {
+            if now.isChecked == want { return true }
+            if AX.checked(now.element) == nil { return true }
+        }
+        return false
     }
 }

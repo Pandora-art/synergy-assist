@@ -214,6 +214,13 @@ final class Model: ObservableObject {
             return false
         }
         let now = Set(fresh.options.enumerated().filter { $0.element.isChecked }.map { $0.offset })
+        // Яндекс не отдаёт состояние переключателей: если оно не читается ни у одного варианта,
+        // считаем нажатия выполненными (проверкой будет переход к следующему вопросу).
+        let readable = fresh.options.contains { AX.checked($0.element) != nil }
+        if !readable {
+            Diag.write("FILL state unreadable — принято нажатие wanted=\(wanted.sorted())")
+            return true
+        }
         if now != wanted { Diag.write("FILL state wanted=\(wanted.sorted()) got=\(now.sorted())") }
         return now == wanted
     }
@@ -323,11 +330,17 @@ final class Model: ObservableObject {
                 return
             }
             if let web = fresh.webArea { _ = AX.scrollToVisible(btn, in: web) }
-            guard AX.press(btn) || AX.click(btn) else {
-                Diag.write("AUTO FAIL no answer button \(Diag.short(q))")
-                DispatchQueue.main.async { self.status = "авто: нет кнопки «Ответить» — нажми сам" }
-                return
+            var pressed = AX.press(btn)
+            usleep(1_000_000)
+            var advanced = (Reader.read(pid: q.browserPid)?.signature ?? "") != q.signature
+            if !advanced {
+                // нажатие могло не пройти — пробуем настоящий клик
+                _ = AX.click(btn)
+                usleep(1_200_000)
+                advanced = (Reader.read(pid: q.browserPid)?.signature ?? "") != q.signature
+                pressed = pressed || advanced
             }
+            if !advanced { Diag.write("PRESS no advance \(Diag.short(q))") }
             Engine.record(q, chosen: r.text ?? wanted.sorted().map { q.options[$0].text }.joined(separator: "\n"))
             Diag.write("AUTO ANSWERED \(Diag.short(q))")
             DispatchQueue.main.async {

@@ -147,6 +147,24 @@ case "windows":
         }
     }
 
+case "attrs":
+    guard let q = currentQuestion() else { print("нет вопроса"); exit(2) }
+    let n = (args.count > 1 ? Int(args[1]) : 1) ?? 1
+    guard n >= 1, n <= q.options.count else { print("нет варианта"); exit(2) }
+    let el = q.options[n - 1].element
+    var names: CFArray?
+    AXUIElementCopyAttributeNames(el, &names)
+    for case let name as String in (names as? [Any] ?? []) {
+        var v: AnyObject?
+        AXUIElementCopyAttributeValue(el, name as CFString, &v)
+        let desc: String
+        if let a = v as? String { desc = a }
+        else if let a = v as? NSNumber { desc = a.stringValue }
+        else if v == nil { desc = "nil" }
+        else { desc = String(describing: type(of: v!)) }
+        print("  \(name) = \(desc.prefix(60))")
+    }
+
 case "stats":
     let s = Store.shared.stats()
     print("вопросов: \(s.questions)\nс ответами: \(s.answers)\nответов в тестах: \(s.solved)\nбаза: \(Store.shared.path)")
