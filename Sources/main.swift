@@ -185,6 +185,12 @@ case "selftest":
     print("tokens: \(Store.tokens(norm).count)")
 
 default:
+    // Один экземпляр: второй процесс только мешает (два окна, разные вкладки).
+    let sameBundle = NSRunningApplication.runningApplications(withBundleIdentifier: "ru.synergy.assist")
+    if sameBundle.count > 1 {
+        print("Synergy Assist уже запущен — второй экземпляр не нужен")
+        exit(0)
+    }
     // Обычный запуск: панель поверх браузера и значок в строке меню.
     let app = NSApplication.shared
     let delegate = AppDelegate()

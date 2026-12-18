@@ -69,6 +69,20 @@ enum AX {
         return nil
     }
 
+    /// Навести фокус на элементе и нажать пробел — так веб-переключатели отмечаются надёжнее клика.
+    static func pressSpace(on el: AXUIElement) -> Bool {
+        AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        usleep(180_000)
+        let src = CGEventSource(stateID: .hidSystemState)
+        guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0x31, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: 0x31, keyDown: false) else { return false }
+        down.post(tap: .cghidEventTap)
+        usleep(60_000)
+        up.post(tap: .cghidEventTap)
+        usleep(250_000)
+        return true
+    }
+
     /// Обычный клик мышью по центру элемента (страховка, если AX-нажатие не сработало).
     @discardableResult
     static func click(_ el: AXUIElement) -> Bool {
@@ -227,15 +241,21 @@ enum Browsers {
     /// Окно может быть не главным (браузер не в фокусе) — вопрос всё равно должен находиться.
     static func webAreas(of browser: BrowserApp) -> [AXUIElement] {
         let wins = (AX.attr(browser.app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        // Активное (key) окно важнее главного: браузер может держать несколько окон,
+        // и читать нужно ту вкладку, которую видит человек.
+        let focused = AX.attr(browser.app, kAXFocusedWindowAttribute) as! AXUIElement?
         let orderedWins = wins.sorted { a, b in
+            let af = focused.map { CFEqual($0, a) } ?? false
+            let bf = focused.map { CFEqual($0, b) } ?? false
+            if af != bf { return af }
             let am = (AX.attr(a, "AXMain") as? Bool) ?? false
             let bm = (AX.attr(b, "AXMain") as? Bool) ?? false
             if am != bm { return am }
             let asd = AX.role(a) == "AXStandardWindow"
             let bsd = AX.role(b) == "AXStandardWindow"
             if asd != bsd { return asd }
-            let af = AX.frame(a), bf = AX.frame(b)
-            return af.width * af.height > bf.width * bf.height
+            let afr = AX.frame(a), bfr = AX.frame(b)
+            return afr.width * afr.height > bfr.width * bfr.height
         }
         var result: [AXUIElement] = []
         for w in orderedWins {
@@ -420,10 +440,14 @@ enum Reader {
             if let first = candidates.first { body = first.0 }
         }
         if body.isEmpty {
-            // fallback: longest text above the options
+            // fallback: самый заметный текст над вариантами, но не ФИО из шапки страницы
             let top = options.map { AX.frame($0.element).minY }.min() ?? 600
-            body = texts.filter { $0.1.maxY < top && $0.0.count > 25 }
-                .max(by: { $0.1.width * $0.1.height < $1.1.width * $1.1.height })?.0 ?? ""
+            let nameRe = "^[А-ЯЁ][а-яё]+ [А-ЯЁ][а-яё]+( [А-ЯЁ][а-яё]+)?$"
+            body = texts.filter { t, f in
+                f.maxY < top && t.count > 25
+                    && t.range(of: nameRe, options: .regularExpression) == nil
+            }
+            .max(by: { $0.1.width * $0.1.height < $1.1.width * $1.1.height })?.0 ?? ""
         }
 
         // «Сопоставление»: строки вида «A. текст» слева и «D. текст» справа.
@@ -569,6 +593,13 @@ enum Reader {
         usleep(150_000)
         var target = reread() ?? option
         if target.isChecked == want { return true }
+        // 1) фокус + пробел: браузеры меняют состояние именно от клавиатуры
+        if AX.pressSpace(on: target.element) {
+            if let now = reread() {
+                if now.isChecked == want { return true }
+                if AX.checked(now.element) == nil { return true }
+            }
+        }
         if AX.press(target.element) {
             usleep(400_000)
             if let now = reread() {

@@ -388,7 +388,16 @@ struct PanelView: View {
     @ObservedObject var model: Model
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                DragHandle()
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                    .allowsHitTesting(false)
+            }
+            .frame(height: 14)
+            .help("Потяните за эту полоску, чтобы перенести панель")
             header
             Picker("", selection: $model.auto) {
                 Text("Вручную").tag(false)
@@ -624,6 +633,18 @@ struct PanelView: View {
                 .font(.system(size: 9))
         }
     }
+}
+
+/// Ручка перетаскивания окна: обычный NSView, который забирает мышь и двигает окно.
+struct DragHandle: NSViewRepresentable {
+    final class Grabber: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    }
+    func makeNSView(context: Context) -> NSView { Grabber() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 struct VisualEffect: NSViewRepresentable {
