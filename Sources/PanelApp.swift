@@ -683,6 +683,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var panel: PanelWindow?
     var statusItem: NSStatusItem?
 
+    /// Повторное открытие приложения (двойной клик по значку, пока оно уже запущено)
+    /// должно снова показывать панель, а не молчать.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let p = panel else { return false }
+        p.orderFrontRegardless()
+        return true
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // если окно было скрыто клавишей — при возврате к приложению показываем его
+        if let p = panel, !p.isVisible { p.orderFrontRegardless() }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
         NSApp.setActivationPolicy(.accessory)
