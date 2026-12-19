@@ -390,7 +390,7 @@ struct PanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
-                DragHandle()
+                Color.clear
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 9))
                     .foregroundStyle(.tertiary)
@@ -635,18 +635,6 @@ struct PanelView: View {
     }
 }
 
-/// Ручка перетаскивания окна: обычный NSView, который забирает мышь и двигает окно.
-struct DragHandle: NSViewRepresentable {
-    final class Grabber: NSView {
-        override var mouseDownCanMoveWindow: Bool { true }
-        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
-    }
-    func makeNSView(context: Context) -> NSView { Grabber() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
 struct VisualEffect: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let v = NSVisualEffectView()
@@ -662,18 +650,35 @@ final class PanelWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    /// Перетаскивание за шапку (от верха окна до переключателя режимов, кроме кнопок справа).
-    /// SwiftUI-содержимое забирает клики себе, поэтому ловим нажатие здесь.
+    /// Перетаскивание окна за шапку.
+    /// Зона: от верха окна до переключателя режимов (~88 пт), кроме кнопок справа.
+    /// Ведём окно сами по событиям мыши: системный performDrag не срабатывает,
+    /// когда нажатие попадает на фон NSVisualEffectView.
+    private var draggingWindow = false
+
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown {
+        if event.type == .leftMouseDown, !draggingWindow {
             let p = event.locationInWindow
             let fromTop = frame.height - p.y
-            if fromTop < 66 && p.x < frame.width - 70 {
-                performDrag(with: event)
+            if fromTop < 88 && p.x < frame.width - 70 && !event.modifierFlags.contains(.command) {
+                manualDrag(from: NSEvent.mouseLocation)
                 return
             }
         }
         super.sendEvent(event)
+    }
+
+    private func manualDrag(from start: NSPoint) {
+        draggingWindow = true
+        defer { draggingWindow = false }
+        let f0 = frame
+        while let ev = nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
+                                 until: .distantFuture, inMode: .eventTracking, dequeue: true) {
+            let cur = NSEvent.mouseLocation
+            setFrameOrigin(NSPoint(x: f0.origin.x + (cur.x - start.x),
+                                   y: f0.origin.y + (cur.y - start.y)))
+            if ev.type == .leftMouseUp { break }
+        }
     }
 }
 
