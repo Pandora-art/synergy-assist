@@ -132,6 +132,68 @@ case "texts":
         print("\(Int(f.midX)),\(Int(f.minY)) \(r) w=\(Int(f.width)) t=\"\(t.prefix(50))\" v=\"\(v.prefix(20))\"")
     }
 
+case "webs":
+    for b in Browsers.ordered() {
+        for web in Browsers.webAreas(of: b) {
+            let f = AX.frame(web)
+            let url = AX.string(web, "AXDocument")
+            let title = AX.string(web, "AXTitle")
+            print("\(b.name) \(Int(f.width))x\(Int(f.height)) doc=\(url.prefix(70)) title=\(title.prefix(40)) hidden=\(AX.attr(web, "AXHidden") ?? "nil" as AnyObject)")
+        }
+    }
+
+case "focus":
+    let sys = AXUIElementCreateSystemWide()
+    var fv: AnyObject?
+    AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &fv)
+    if let el = fv as! AXUIElement? {
+        var cur: AXUIElement? = el
+        var chain: [String] = []
+        for _ in 0..<40 {
+            guard let c = cur else { break }
+            let t = AX.text(c)
+            chain.append("\(AX.role(c))\(t.isEmpty ? "" : " [" + String(t.prefix(30)) + "]")")
+            if AX.role(c) == "AXWebArea" { break }
+            cur = AX.attr(c, kAXParentAttribute) as! AXUIElement?
+        }
+        print("фокус: " + chain.joined(separator: " < "))
+        if let web = cur, AX.role(web) == "AXWebArea" {
+            print("веб-область фокуса: \(AX.frame(web)) title=\(AX.string(web, "AXTitle"))")
+            for b in Browsers.running() {
+                for w in Browsers.webAreas(of: b) where CFEqual(w, web) { print("совпадает с областью \(b.name)") }
+            }
+        }
+    } else { print("нет фокуса") }
+
+case "tabs":
+    guard let b = Browsers.ordered().first(where: { !Browsers.webAreas(of: $0).isEmpty }) else { print("нет"); exit(2) }
+    let wins = (AX.attr(b.app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+    for w in wins {
+        for el in AX.descendants(w) where AX.role(el) == "AXRadioButton" && AX.string(el, "AXSubrole") == "AXTabButton" {
+            var title = AX.string(el, kAXTitleAttribute)
+            if title.isEmpty { title = AX.string(el, "AXDescription") }
+            if title.isEmpty { title = AX.string(el, "AXHelp") }
+            if AX.string(el, "AXValue") == "1" {
+                print("АКТИВНАЯ: title=\"\(title)\" desc=\(AX.string(el, "AXDescription")) value=\(AX.string(el, "AXValue"))")
+            }
+            if !title.isEmpty { print("tab: \(title.prefix(50)) value=\(AX.string(el, "AXValue"))") }
+            if AX.string(el, "AXValue") == "1" {
+                var names: CFArray?
+                AXUIElementCopyAttributeNames(el, &names)
+                for case let n as String in (names as? [Any] ?? []) where n.contains("Link") || n.contains("Child") || n.contains("Content") || n.contains("Relat") {
+                    var v: AnyObject?; AXUIElementCopyAttributeValue(el, n as CFString, &v)
+                    if let arr = v as? [AXUIElement] {
+                        print("   \(n): " + arr.map { "\(AX.role($0)) \(AX.text($0).prefix(25))" }.joined(separator: ", "))
+                    }
+                }
+            }
+        }
+    }
+    var fv: AnyObject?
+    if let app = b.app as AXUIElement?, AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &fv) == .success, let el = fv as! AXUIElement? {
+        print("фокус приложения: \(AX.role(el)) \(AX.text(el).prefix(30))")
+    } else { print("фокус приложения: nil") }
+
 case "windows":
     for b in Browsers.ordered() {
         let wins = (AX.attr(b.app, kAXWindowsAttribute) as? [AXUIElement]) ?? []

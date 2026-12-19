@@ -687,7 +687,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// должно снова показывать панель, а не молчать.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard let p = panel else { return false }
+        if p.isMiniaturized { p.deminiaturize(nil) }
         p.orderFrontRegardless()
+        p.makeKeyAndOrderFront(nil)
         return true
     }
 

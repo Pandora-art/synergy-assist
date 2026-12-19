@@ -226,6 +226,22 @@ enum Browsers {
 
     static func byPid(_ pid: pid_t) -> BrowserApp? { running().first { $0.pid == pid } }
 
+    /// Веб-область активной вкладки: у приложения берём элемент в фокусе и поднимаемся
+    /// до AXWebArea. У Chromium-браузеров (Яндекс, Chrome) так определяется именно открытая вкладка,
+    /// а не любая из дерева доступности (оно содержит и фоновые вкладки).
+    static func focusedWebArea(of browser: BrowserApp) -> AXUIElement? {
+        var fv: AnyObject?
+        guard AXUIElementCopyAttributeValue(browser.app, kAXFocusedUIElementAttribute as CFString, &fv) == .success,
+              let el = fv as! AXUIElement? else { return nil }
+        var cur: AXUIElement? = el
+        for _ in 0..<40 {
+            guard let c = cur else { break }
+            if AX.role(c) == "AXWebArea" { return c }
+            cur = AX.attr(c, kAXParentAttribute) as! AXUIElement?
+        }
+        return nil
+    }
+
     /// Вывести окно браузера на передний план: WebKit отдаёт содержимое страницы
     /// (дерево доступности) только активному окну, у фонового оно пустое.
     @discardableResult
@@ -330,6 +346,10 @@ enum Reader {
     }
 
     static func read(from browser: BrowserApp) -> QuestionBlock? {
+        if let focused = Browsers.focusedWebArea(of: browser) {
+            // Активная вкладка известна — читаем только её (фоновая может показать другой вопрос)
+            return read(web: focused, browser: browser)
+        }
         for web in Browsers.webAreas(of: browser) {
             if let q = read(web: web, browser: browser) { return q }
         }
